@@ -25,28 +25,6 @@ func setupBenchDB(b *testing.B) (*DB, *Repository) {
 	return db, repo
 }
 
-// BenchmarkGetPoemByID 测量单首诗词查询的性能。
-func BenchmarkGetPoemByID(b *testing.B) {
-	_, repo := setupBenchDB(b)
-
-	// 写入测试数据
-	dynastyID, _ := repo.GetOrCreateDynasty("唐")
-	authorID, _ := repo.GetOrCreateAuthor("李白", dynastyID)
-
-	poem := &Poem{
-		ID:        1,
-		Title:     "静夜思",
-		Content:   datatypes.JSON([]byte(`["床前明月光","疑是地上霜","举头望明月","低头思故乡"]`)),
-		AuthorID:  &authorID,
-		DynastyID: &dynastyID,
-	}
-	_ = repo.InsertPoem(poem)
-
-	for b.Loop() {
-		_, _ = repo.GetPoemByID("1")
-	}
-}
-
 // BenchmarkListPoems 测量分页列表查询的性能。
 func BenchmarkListPoems(b *testing.B) {
 	_, repo := setupBenchDB(b)

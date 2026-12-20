@@ -11,51 +11,6 @@ import (
 
 // 本文件包含 Repository 的诗词查询方法。
 
-// GetPoemByID 按 ID 查询单首诗词，并加载全部关联数据。
-func (r *Repository) GetPoemByID(id string) (*Poem, error) {
-	var poem Poem
-	// 注意：表名是动态的（简繁两套表），GORM 的 Preload 无法正确处理，因此关联数据统一改为手动查询
-	err := r.conn().Table(r.poemsTable()).
-		Where("id = ?", id).
-		First(&poem).Error
-	if err != nil {
-		return nil, err
-	}
-
-	// 加载作者
-	if poem.AuthorID != nil {
-		var author Author
-		if err := r.conn().Table(r.authorsTable()).First(&author, *poem.AuthorID).Error; err == nil {
-			poem.Author = &author
-			// 加载作者所属朝代
-			if author.DynastyID != nil {
-				var dynasty Dynasty
-				if err := r.conn().Table(r.dynastiesTable()).First(&dynasty, *author.DynastyID).Error; err == nil {
-					poem.Author.Dynasty = &dynasty
-				}
-			}
-		}
-	}
-
-	// 加载诗词所属朝代
-	if poem.DynastyID != nil {
-		var dynasty Dynasty
-		if err := r.conn().Table(r.dynastiesTable()).First(&dynasty, *poem.DynastyID).Error; err == nil {
-			poem.Dynasty = &dynasty
-		}
-	}
-
-	// 加载体裁
-	if poem.TypeID != nil {
-		var ptype PoetryType
-		if err := r.conn().Table(r.poetryTypesTable()).First(&ptype, *poem.TypeID).Error; err == nil {
-			poem.Type = &ptype
-		}
-	}
-
-	return &poem, nil
-}
-
 // loadPoemRelations 为一批诗词批量加载作者、朝代与体裁，
 // 通过先收集 ID 再按 IN 查询的方式避免 N+1 查询。
 //
@@ -182,55 +137,78 @@ func (r *Repository) ListPoemsAfter(limit int, after *int64, dynastyID, authorID
 	return r.listPoems(limit, 0, after, dynastyID, authorID, typeIDs)
 }
 
+// poemFilter 是诗词列表与随机取诗共用的过滤条件，各项之间是 AND，typeIDs 内部是 OR。
+// typeIDs 须已经过 expandCategoryTypes 展开。
+type poemFilter struct {
+	dynastyID *int64
+	authorID  *int64
+	typeIDs   []int64
+}
+
+// newPoemFilter 构造过滤条件，并把代表整个分类的体裁展开。
+func (r *Repository) newPoemFilter(dynastyID, authorID *int64, typeIDs []int64) (poemFilter, error) {
+	typeIDs, err := r.expandCategoryTypes(typeIDs)
+	if err != nil {
+		return poemFilter{}, err
+	}
+	return poemFilter{dynastyID: dynastyID, authorID: authorID, typeIDs: typeIDs}, nil
+}
+
+func (f poemFilter) empty() bool {
+	return f.dynastyID == nil && f.authorID == nil && len(f.typeIDs) == 0
+}
+
+func (f poemFilter) apply(q *gorm.DB) *gorm.DB {
+	if f.dynastyID != nil {
+		q = q.Where("dynasty_id = ?", *f.dynastyID)
+	}
+	if f.authorID != nil {
+		q = q.Where("author_id = ?", *f.authorID)
+	}
+	if len(f.typeIDs) > 0 {
+		q = q.Where("type_id IN ?", f.typeIDs)
+	}
+	return q
+}
+
+// countFilteredPoems 返回满足 f 的诗词数，列表与随机取诗共用同一套来源与缓存键。
+//
+// 无过滤时读物化计数器：COUNT(*) 要扫完一整棵索引，是唯一一个代价随表大小
+// 增长的计数。带过滤时走的是索引区间扫描，代价随命中数增长，交给 TTL 缓存即可。
+func (r *Repository) countFilteredPoems(f poemFilter) (int64, error) {
+	if f.empty() {
+		n, err := r.CountPoems()
+		return int64(n), err
+	}
+	key := newCountKey("poems", r.lang).
+		addOptionalID(f.dynastyID).
+		addOptionalID(f.authorID).
+		addIDs(f.typeIDs).
+		String()
+	return r.db.counts.getOrLoad(key, func() (int64, error) {
+		var n int64
+		err := f.apply(r.conn().Table(r.poemsTable())).Count(&n).Error
+		return n, err
+	})
+}
+
 // listPoems 是 OFFSET 与游标两种分页方式的共同实现：两者只在如何定位起点上有区别，
 // 过滤条件、计数与排序必须完全一致，否则同一份数据在两种翻页方式下会呈现出不同的顺序。
 func (r *Repository) listPoems(limit, offset int, after *int64, dynastyID, authorID *int64, typeIDs []int64) ([]Poem, int, error) {
-	typeIDs, err := r.expandCategoryTypes(typeIDs)
+	filter, err := r.newPoemFilter(dynastyID, authorID, typeIDs)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	applyFilters := func(q *gorm.DB) *gorm.DB {
-		if dynastyID != nil {
-			q = q.Where("dynasty_id = ?", *dynastyID)
-		}
-		if authorID != nil {
-			q = q.Where("author_id = ?", *authorID)
-		}
-		if len(typeIDs) > 0 {
-			q = q.Where("type_id IN ?", typeIDs)
-		}
-		return q
-	}
-
 	// 先取满足条件的总数。这一步与页码无关，每页都会重算。
 	// 注意 after 不参与计数：totalCount 是整个结果集的大小，不是剩余条数。
-	//
-	// 无过滤时读物化计数器：COUNT(*) 要扫完一整棵索引，是唯一一个代价随表大小
-	// 增长的计数。带过滤时走的是索引区间扫描，代价随命中数增长，交给 TTL 缓存即可。
-	var totalCount int64
-	if dynastyID == nil && authorID == nil && len(typeIDs) == 0 {
-		var n int
-		n, err = r.CountPoems()
-		totalCount = int64(n)
-	} else {
-		key := newCountKey("poems", r.lang).
-			addOptionalID(dynastyID).
-			addOptionalID(authorID).
-			addIDs(typeIDs).
-			String()
-		totalCount, err = r.db.counts.getOrLoad(key, func() (int64, error) {
-			var n int64
-			err := applyFilters(r.conn().Table(r.poemsTable())).Count(&n).Error
-			return n, err
-		})
-	}
+	totalCount, err := r.countFilteredPoems(filter)
 	if err != nil {
 		return nil, 0, err
 	}
 
 	// 再取当前分页数据
-	query := applyFilters(r.conn().Table(r.poemsTable()))
+	query := filter.apply(r.conn().Table(r.poemsTable()))
 	if after != nil {
 		query = query.Where("id > ?", *after)
 	}
@@ -254,49 +232,19 @@ func (r *Repository) listPoems(limit, offset int, after *int64, dynastyID, autho
 // 采用「先 COUNT 再随机 OFFSET」的方式，保证结果在过滤集合内均匀分布。
 // 过滤集合为空时返回 gorm.ErrRecordNotFound，其余错误原样返回。
 func (r *Repository) GetRandomPoem(dynastyID, authorID *int64, typeIDs []int64) (*Poem, error) {
-	typeIDs, err := r.expandCategoryTypes(typeIDs)
+	filter, err := r.newPoemFilter(dynastyID, authorID, typeIDs)
 	if err != nil {
 		return nil, err
 	}
 
-	applyFilters := func(q *gorm.DB) *gorm.DB {
-		if dynastyID != nil {
-			q = q.Where("dynasty_id = ?", *dynastyID)
-		}
-		if authorID != nil {
-			q = q.Where("author_id = ?", *authorID)
-		}
-		if len(typeIDs) > 0 {
-			q = q.Where("type_id IN ?", typeIDs)
-		}
-		return q
-	}
-
-	// 计数与 listPoems 共用同一套来源与缓存键：无过滤读计数器，带过滤走 TTL 缓存。
-	// 随机接口是被反复刷新的那一类，每次都现数一遍很不划算。
-	var count int64
-	if dynastyID == nil && authorID == nil && len(typeIDs) == 0 {
-		var n int
-		n, err = r.CountPoems()
-		count = int64(n)
-	} else {
-		key := newCountKey("poems", r.lang).
-			addOptionalID(dynastyID).
-			addOptionalID(authorID).
-			addIDs(typeIDs).
-			String()
-		count, err = r.db.counts.getOrLoad(key, func() (int64, error) {
-			var n int64
-			err := applyFilters(r.conn().Table(r.poemsTable())).Count(&n).Error
-			return n, err
-		})
-	}
+	// 随机接口是被反复刷新的那一类，计数与 listPoems 共用缓存，不必每次现数一遍
+	count, err := r.countFilteredPoems(filter)
 	if err != nil {
 		return nil, err
 	}
 
 	return r.pickRandomPoem(count, func() *gorm.DB {
-		return applyFilters(r.conn().Table(r.poemsTable())).Order("id ASC")
+		return filter.apply(r.conn().Table(r.poemsTable())).Order("id ASC")
 	})
 }
 
@@ -390,9 +338,7 @@ func (r *Repository) GetRandomPoemByChar(char string) (*Poem, error) {
 // pickRandomPoem 在 query 的 count 条有序结果里均匀随机取一首，并补齐关联数据。
 // count 为 0 时返回 gorm.ErrRecordNotFound。
 //
-// 关联数据用 loadPoemRelations 补齐。先前的写法是取出整行后再按 ID 调一次
-// GetPoemByID：同一行查两遍，外加逐个查作者、作者朝代、诗词朝代与体裁，
-// 一首诗 6 次查询；现在是取数 1 次加关联数据至多 3 次 IN 查询。
+// 关联数据用 loadPoemRelations 补齐：取数 1 次，加关联数据至多 3 次 IN 查询。
 func (r *Repository) pickRandomPoem(count int64, query func() *gorm.DB) (*Poem, error) {
 	if count == 0 {
 		return nil, gorm.ErrRecordNotFound

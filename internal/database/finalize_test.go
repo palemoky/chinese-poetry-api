@@ -59,10 +59,11 @@ func TestFinalizeImport(t *testing.T) {
 	t.Cleanup(func() { _ = served.Close() })
 	repo := NewRepository(served)
 
-	poem, err := repo.GetPoemByID("1")
+	byID, err := repo.PoemsByIDs([]int64{1})
 	require.NoError(t, err)
-	assert.Equal(t, "静夜思", poem.Title)
-	assert.Equal(t, datatypes.JSON(`["床前明月光"]`), poem.Content)
+	require.Len(t, byID, 1)
+	assert.Equal(t, "静夜思", byID[0].Title)
+	assert.Equal(t, datatypes.JSON(`["床前明月光"]`), byID[0].Content)
 
 	poems, total, err := repo.ListPoemsWithFilter(10, 0, nil, nil, nil)
 	require.NoError(t, err)
