@@ -178,3 +178,47 @@ func TestSearchErrors(t *testing.T) {
 	assert.ErrorIs(t, err, ErrEmbedding)
 	assert.ErrorContains(t, err, "3-dimensional")
 }
+
+// 同一句查询（简繁算同一句）只嵌入、扫描一次：云端嵌入接口按 token 计费，
+// 扫描则要用上全部 CPU 核。失败的结果不进缓存，接口恢复后下一次照常重试。
+func TestSearchCachesVectorRanking(t *testing.T) {
+	repo, idx := smallCorpus(t)
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"钓鱼": {1, 0}}}
+	s := New(idx, nil, embedder)
+
+	first, err := s.Search(context.Background(), repo, "钓鱼", 10)
+	require.NoError(t, err)
+	again, err := s.Search(context.Background(), repo, "钓鱼", 10)
+	require.NoError(t, err)
+	_, err = s.Search(context.Background(), repo.WithLang(database.LangHant), "釣魚", 10)
+	require.NoError(t, err)
+
+	assert.Equal(t, first, again)
+	assert.Equal(t, []string{"钓鱼"}, embedder.texts, "one embedding call for three searches")
+
+	failing := &fakeEmbedder{err: errors.New("connection refused")}
+	s = New(idx, nil, failing)
+	_, err = s.Search(context.Background(), repo, "钓鱼", 10)
+	require.ErrorIs(t, err, ErrEmbedding)
+	failing.err, failing.vectors = nil, embedder.vectors
+	_, err = s.Search(context.Background(), repo, "钓鱼", 10)
+	require.NoError(t, err, "a failure must not be cached")
+}
+
+// 扫描名额用完时，新请求排队到自己的时限为止，而不是无限制地并发扫描。
+func TestSearchWaitsForScanSlot(t *testing.T) {
+	repo, idx := smallCorpus(t)
+	s := New(idx, nil, &fakeEmbedder{vectors: map[string][]float32{"钓鱼": {1, 0}}})
+	for range maxConcurrentScans {
+		s.scans <- struct{}{}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := s.Search(ctx, repo, "钓鱼", 10)
+	require.ErrorIs(t, err, context.Canceled)
+
+	<-s.scans
+	_, err = s.Search(context.Background(), repo, "钓鱼", 10)
+	require.NoError(t, err)
+}

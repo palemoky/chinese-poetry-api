@@ -18,6 +18,8 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	lru "github.com/hashicorp/golang-lru/v2"
+
 	"github.com/palemoky/chinese-poetry-api/internal/classifier"
 	"github.com/palemoky/chinese-poetry-api/internal/database"
 	"github.com/palemoky/chinese-poetry-api/internal/vectors"
@@ -32,6 +34,12 @@ const (
 	rrfC = 60
 	// anthologyWeight 是选本诗在余弦相似度上的加分，评测中 0.05 让名篇多命中 10 条，冷门诗不受影响。
 	anthologyWeight = 0.05
+
+	// rankingCacheSize 是缓存的向量排序条数。每条是 pool 个 id（8KB），存满约 4MB。
+	rankingCacheSize = 512
+	// maxConcurrentScans 是同时进行的全量扫描数。一次扫描已经用上全部 CPU 核，
+	// 并发再多也不会更快，只会让协程数随请求数成倍增长；多出的请求排队等候。
+	maxConcurrentScans = 2
 
 	// MaxQueryRunes 是查询长度上限。描述一首诗用不了这么长，更长的多半是误用，也会拖慢嵌入。
 	MaxQueryRunes = 200
@@ -58,6 +66,13 @@ type Searcher struct {
 	anthology []bool // 与 ids 一一对应
 	embedder  Embedder
 	model     string
+
+	// rankings 按转成简体后的查询缓存向量排序的结果。向量文件载入后不再变化，
+	// 同一句查询的排序因此是确定的；命中时省掉一次嵌入接口调用（云服务按 token 计费）
+	// 和一次全量扫描。关键词搜索那一半不在这里，它在仓储层有自己的缓存。
+	rankings *lru.Cache[string, []int64]
+	// scans 限制同时进行的全量扫描数，见 maxConcurrentScans。
+	scans chan struct{}
 }
 
 // New 用载入的向量创建 Searcher。anthologyIDs 是收在选本里的诗词 id，简繁两表一致。
@@ -66,6 +81,8 @@ func New(idx *vectors.Index, anthologyIDs []int64, embedder Embedder) *Searcher 
 	for i, id := range idx.IDs {
 		_, anthology[i] = slices.BinarySearch(anthologyIDs, id)
 	}
+	// 容量是正的常数，New 不会出错
+	rankings, _ := lru.New[string, []int64](rankingCacheSize)
 	return &Searcher{
 		ids:       idx.IDs,
 		data:      idx.Data,
@@ -73,6 +90,8 @@ func New(idx *vectors.Index, anthologyIDs []int64, embedder Embedder) *Searcher 
 		anthology: anthology,
 		embedder:  embedder,
 		model:     idx.Meta.Model,
+		rankings:  rankings,
+		scans:     make(chan struct{}, maxConcurrentScans),
 	}
 }
 
@@ -87,11 +106,10 @@ func (s *Searcher) Search(ctx context.Context, repo *database.Repository, query 
 	}
 	limit = max(1, min(limit, MaxLimit))
 
-	q, err := s.embedQuery(ctx, query)
+	semantic, err := s.semanticRanking(ctx, query)
 	if err != nil {
 		return nil, err
 	}
-	semantic := s.vectorRanking(q)
 
 	keyword, err := repo.SearchPoemIDs(query, keywordFetch)
 	if err != nil {
@@ -102,7 +120,8 @@ func (s *Searcher) Search(ctx context.Context, repo *database.Repository, query 
 	return fused[:min(limit, len(fused))], nil
 }
 
-func (s *Searcher) embedQuery(ctx context.Context, query string) ([]int8, error) {
+// semanticRanking 返回与 query 意思最近的 pool 首诗的 id。结果在调用之间共享，调用方不得修改。
+func (s *Searcher) semanticRanking(ctx context.Context, query string) ([]int64, error) {
 	// 诗词向量按简体文本生成（vectors.LoadCorpus），繁体查询先转成简体再嵌入，
 	// 评测中繁体查询前 30 条的命中因此从 40/64 回到与简体相同的 43/64。
 	// 关键词搜索仍用原查询查对应的语言表
@@ -110,7 +129,38 @@ func (s *Searcher) embedQuery(ctx context.Context, query string) ([]int8, error)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := s.embedder.Embed(ctx, []string{simplified})
+	if ids, ok := s.rankings.Get(simplified); ok {
+		return ids, nil
+	}
+
+	q, err := s.embed(ctx, simplified)
+	if err != nil {
+		return nil, err
+	}
+
+	select {
+	case s.scans <- struct{}{}:
+		defer func() { <-s.scans }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	ids := s.vectorRanking(q)
+	s.rankings.Add(simplified, ids)
+	return ids, nil
+}
+
+// embedQuery 把查询转成简体后嵌入，供启动时试连嵌入接口用。
+func (s *Searcher) embedQuery(ctx context.Context, query string) ([]int8, error) {
+	simplified, err := classifier.ToSimplified(query)
+	if err != nil {
+		return nil, err
+	}
+	return s.embed(ctx, simplified)
+}
+
+// embed 调嵌入接口取 text 的向量，并量化成与向量文件相同的 int8。
+func (s *Searcher) embed(ctx context.Context, text string) ([]int8, error) {
+	raw, err := s.embedder.Embed(ctx, []string{text})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrEmbedding, err)
 	}
