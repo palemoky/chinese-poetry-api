@@ -444,6 +444,13 @@ func TestRandomPoemDatabaseErrorIs500(t *testing.T) {
 	router, repo := setupPoemTestRouter(t)
 	createTestPoem(t, repo, 1, "静夜思", "床前明月光")
 
+	// 记下 handler 挂到请求上的错误：访问日志读的就是它，500 的原因只留在这里
+	var recorded []string
+	router.Use(func(c *gin.Context) {
+		c.Next()
+		recorded = c.Errors.Errors()
+	})
+
 	h := NewPoemHandler(repo)
 	router.GET("/poems/random", h.RandomPoem)
 
@@ -464,6 +471,8 @@ func TestRandomPoemDatabaseErrorIs500(t *testing.T) {
 		w = httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, url, nil))
 		assert.Equal(t, http.StatusInternalServerError, w.Code, url)
+		assert.NotEmpty(t, recorded, "the cause of a 500 must reach the access log: %s", url)
+		assert.NotContains(t, w.Body.String(), "sql", "internal details stay out of the response: %s", url)
 	}
 }
 

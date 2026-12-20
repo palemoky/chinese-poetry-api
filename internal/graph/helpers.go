@@ -2,7 +2,6 @@ package graph
 
 import (
 	"context"
-	"fmt"
 	"strconv"
 
 	"github.com/99designs/gqlgen/graphql"
@@ -45,7 +44,7 @@ func parsePagination(page, pageSize *int) (Pagination, error) {
 	p := defaultPage
 	if page != nil {
 		if *page < 1 {
-			return Pagination{}, fmt.Errorf("page must be at least 1, got %d", *page)
+			return Pagination{}, publicErrorf("page must be at least 1, got %d", *page)
 		}
 		p = *page
 	}
@@ -53,14 +52,14 @@ func parsePagination(page, pageSize *int) (Pagination, error) {
 	ps := defaultPageSize
 	if pageSize != nil {
 		if *pageSize < 1 || *pageSize > maxPageSize {
-			return Pagination{}, fmt.Errorf("pageSize must be between 1 and %d, got %d", maxPageSize, *pageSize)
+			return Pagination{}, publicErrorf("pageSize must be between 1 and %d, got %d", maxPageSize, *pageSize)
 		}
 		ps = *pageSize
 	}
 
 	offset := (p - 1) * ps
 	if offset > maxOffset {
-		return Pagination{}, fmt.Errorf("pagination too deep: page * pageSize must not exceed %d, got %d; "+
+		return Pagination{}, publicErrorf("pagination too deep: page * pageSize must not exceed %d, got %d; "+
 			"use cursor pagination (after) to go further", maxOffset, offset)
 	}
 
@@ -82,7 +81,7 @@ func parsePaginationWithCursor(page, pageSize *int, after *string) (Pagination, 
 	// 注意这里只能拒绝显式传入的 page——schema 里 page 有默认值 1，
 	// 客户端只传 after 时 page 仍为 nil，不算冲突。
 	if page != nil {
-		return Pagination{}, fmt.Errorf("page and after are mutually exclusive; use one or the other")
+		return Pagination{}, publicErrorf("page and after are mutually exclusive; use one or the other")
 	}
 
 	pag, err := parsePagination(nil, pageSize)
@@ -92,7 +91,7 @@ func parsePaginationWithCursor(page, pageSize *int, after *string) (Pagination, 
 
 	id, err := database.DecodePoemCursor(*after)
 	if err != nil {
-		return Pagination{}, fmt.Errorf("after must be a cursor returned by this API: %w", err)
+		return Pagination{}, publicErrorf("after must be a cursor returned by this API: %w", err)
 	}
 	pag.After = &id
 
@@ -101,7 +100,8 @@ func parsePaginationWithCursor(page, pageSize *int, after *string) (Pagination, 
 
 // parseOptionalID 把可选的字符串 ID 解析为 *int64。
 func parseOptionalID(id *string) (*int64, error) {
-	return helpers.ParseOptionalInt64(id)
+	parsed, err := helpers.ParseOptionalInt64(id)
+	return parsed, asPublicError(err)
 }
 
 // parseLang 把可选的 Lang 指针转换为 Lang 取值，为 nil 时返回默认语言。

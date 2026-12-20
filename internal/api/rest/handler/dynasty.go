@@ -33,7 +33,7 @@ func (h *DynastyHandler) ListDynasties(c *gin.Context) {
 
 	dynasties, err := repo.GetDynastiesWithStats()
 	if err != nil {
-		respondError(c, http.StatusInternalServerError, "failed to fetch dynasties")
+		respondInternalError(c, err, "failed to fetch dynasties")
 		return
 	}
 

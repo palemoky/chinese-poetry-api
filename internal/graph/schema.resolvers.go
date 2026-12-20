@@ -190,7 +190,7 @@ func (r *queryResolver) RandomPoem(ctx context.Context, lang *database.Lang, dyn
 func (r *queryResolver) Author(ctx context.Context, id string, lang *database.Lang) (*database.Author, error) {
 	authorID, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
-		return nil, err
+		return nil, publicErrorf("invalid author id %q", id)
 	}
 
 	// 走 Repository 的方法，由它处理动态表名
