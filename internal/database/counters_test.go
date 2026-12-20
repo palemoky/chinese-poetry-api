@@ -132,3 +132,50 @@ func TestCountPoemsByAuthorUsesMaterializedColumn(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, count)
 }
+
+// TestRowCountsAreCachedAndInvalidated 覆盖 GraphQL 逐行解析的三个计数：
+// 重复调用读缓存，经仓储写入后缓存失效、读到新值。
+func TestRowCountsAreCachedAndInvalidated(t *testing.T) {
+	db := setupTestDB(t)
+	repo := NewRepository(db)
+
+	dynastyID, err := repo.GetOrCreateDynasty("唐")
+	require.NoError(t, err)
+	libai, err := repo.GetOrCreateAuthor("李白", dynastyID)
+	require.NoError(t, err)
+	dufu, err := repo.GetOrCreateAuthor("杜甫", dynastyID)
+	require.NoError(t, err)
+	insertCountablePoem(t, repo, 1, libai, dynastyID)
+	insertCountablePoem(t, repo, 2, libai, dynastyID)
+	insertCountablePoem(t, repo, 3, dufu, dynastyID)
+
+	counts := func() (poems, authors int) {
+		t.Helper()
+		poems, err := repo.CountPoemsByDynasty(dynastyID)
+		require.NoError(t, err)
+		authors, err = repo.CountAuthorsByDynasty(dynastyID)
+		require.NoError(t, err)
+		return poems, authors
+	}
+
+	poems, authors := counts()
+	assert.Equal(t, 3, poems)
+	assert.Equal(t, 2, authors, "authors are counted once however many poems they have")
+
+	// 绕过仓储直接删行不会让缓存失效，读到的仍是旧值：以此确认第二次调用没有再查库
+	require.NoError(t, db.Exec("DELETE FROM "+repo.poemsTable()+" WHERE id = ?", 3).Error)
+	poems, authors = counts()
+	assert.Equal(t, 3, poems)
+	assert.Equal(t, 2, authors)
+
+	// 经仓储写入后缓存失效
+	insertCountablePoem(t, repo, 4, libai, dynastyID)
+	poems, authors = counts()
+	assert.Equal(t, 3, poems)
+	assert.Equal(t, 1, authors)
+
+	// 朝代与体裁各用各的缓存键，同一个 id 不会串
+	byType, err := repo.CountPoemsByType(dynastyID)
+	require.NoError(t, err)
+	assert.Zero(t, byType)
+}
