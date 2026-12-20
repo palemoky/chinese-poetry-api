@@ -27,7 +27,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: "1.27"
+          go-version-file: go.mod
+          cache: true
 
       - name: Install dependencies
         run: go mod download
@@ -182,26 +183,18 @@ jobs:
 
             详细使用说明请参考 [README](https://github.com/${{ github.repository }}#readme)
 
-      - name: Notify Success
-        if: success() && github.event_name != 'pull_request'
-        run: |
-          if [ -n "${{ vars.SPEAKER_WEBHOOK_URL }}" ]; then
-            curl -X POST "${{ vars.SPEAKER_WEBHOOK_URL }}" \
-            -H "Content-Type: application/json" \
-            -H "X-API-Key: ${{ secrets.SPEAKER_TOKEN }}" \
-            -H "CF-Access-Client-Id: ${{ secrets.CF_CLIENT_ID }}" \
-            -H "CF-Access-Client-Secret: ${{ secrets.CF_CLIENT_SECRET }}" \
-            -d '{"message": "${{ github.event.repository.name }}: poetry data ${{ github.ref_name }} has been processed and released!"}' || true
-          fi
-
-      - name: Notify Failure
-        if: failure() && github.event_name != 'pull_request'
-        run: |
-          if [ -n "${{ vars.SPEAKER_WEBHOOK_URL }}" ]; then
-            curl -X POST "${{ vars.SPEAKER_WEBHOOK_URL }}" \
-            -H "Content-Type: application/json" \
-            -H "X-API-Key: ${{ secrets.SPEAKER_TOKEN }}" \
-            -H "CF-Access-Client-Id: ${{ secrets.CF_CLIENT_ID }}" \
-            -H "CF-Access-Client-Secret: ${{ secrets.CF_CLIENT_SECRET }}" \
-            -d '{"message": "${{ github.event.repository.name }}: Mayday! Mayday! Poetry data ${{ github.ref_name }} processing failed. Check the logs."}' || true
-          fi
+      # 与 release-image.yml 用同一个 action 与同一组密钥。这里原先是手写的 curl，
+      # 引用的密钥名（SPEAKER_TOKEN、CF_CLIENT_ID、CF_CLIENT_SECRET）在仓库里并不存在，
+      # 加上 `|| true`，通知一直是静默失败的。
+      - name: Notify via Xiaomi Speaker
+        if: always() && vars.SPEAKER_WEBHOOK_URL != ''
+        uses: palemoky/xiaomi-speaker-action@v1
+        with:
+          webhook_url: ${{ vars.SPEAKER_WEBHOOK_URL }}
+          api_secret: ${{ secrets.SPEAKER_API_SECRET }}
+          cf_client_id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          cf_client_secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          success_message: "${{ github.event.repository.name }}: poetry data ${{ github.ref_name }} has been processed and released!"
+          failure_message: "${{ github.event.repository.name }}: Mayday! Mayday! Poetry data ${{ github.ref_name }} processing failed. Check the logs."
+          max_retries: 3
+          timeout: 5000
