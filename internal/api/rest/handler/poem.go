@@ -74,7 +74,7 @@ func (h *PoemHandler) ListPoems(c *gin.Context) {
 		)
 	}
 	if err != nil {
-		respondError(c, http.StatusInternalServerError, "failed to retrieve poems")
+		respondInternalError(c, err, "failed to retrieve poems")
 		return
 	}
 
@@ -134,7 +134,7 @@ func (h *PoemHandler) SearchPoems(c *gin.Context) {
 
 	poems, total, err := repo.SearchPoemsInDynasty(query, searchType, dynastyID, pagination.Page, pagination.PageSize)
 	if err != nil {
-		respondError(c, http.StatusInternalServerError, "search failed")
+		respondInternalError(c, err, "search failed")
 		return
 	}
 
@@ -272,7 +272,7 @@ func (h *PoemHandler) RandomPoem(c *gin.Context) {
 			return
 		}
 		if err != nil {
-			respondError(c, http.StatusInternalServerError, "failed to retrieve random poem")
+			respondInternalError(c, err, "failed to retrieve random poem")
 			return
 		}
 
@@ -291,7 +291,7 @@ func (h *PoemHandler) RandomPoem(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		respondError(c, http.StatusInternalServerError, "failed to retrieve random poem")
+		respondInternalError(c, err, "failed to retrieve random poem")
 		return
 	}
 

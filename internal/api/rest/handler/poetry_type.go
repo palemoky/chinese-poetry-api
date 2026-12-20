@@ -33,7 +33,7 @@ func (h *PoetryTypeHandler) ListPoetryTypes(c *gin.Context) {
 
 	types, err := repo.GetPoetryTypesWithStats()
 	if err != nil {
-		respondError(c, http.StatusInternalServerError, "failed to fetch poetry types")
+		respondInternalError(c, err, "failed to fetch poetry types")
 		return
 	}
 

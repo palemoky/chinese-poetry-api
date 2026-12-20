@@ -30,6 +30,18 @@ func respondError(c *gin.Context, status int, message string) {
 	c.JSON(status, errorBody(status, message))
 }
 
+// respondInternalError 返回 500，并把 err 挂到请求上，由访问日志（middleware.RequestLogger）
+// 随这条请求一起记下来。
+//
+// 响应里只给 message 这句笼统的说明：err 可能带着表名、SQL 片段这类内部细节，
+// 不该交给调用方；但不记下来的话，线上出了 500 就只剩一个状态码可查。
+func respondInternalError(c *gin.Context, err error, message string) {
+	if err != nil {
+		_ = c.Error(err)
+	}
+	respondError(c, http.StatusInternalServerError, message)
+}
+
 // errorBody 构造错误响应体，也供不经 respondError 输出的错误（如健康检查）使用。
 func errorBody(status int, message string) gin.H {
 	return gin.H{

@@ -38,13 +38,13 @@ func (h *AuthorHandler) ListAuthors(c *gin.Context) {
 
 	authors, err := repo.GetAuthorsWithStats(pagination.PageSize, pagination.Offset())
 	if err != nil {
-		respondError(c, http.StatusInternalServerError, "failed to fetch authors")
+		respondInternalError(c, err, "failed to fetch authors")
 		return
 	}
 
 	total, err := repo.CountAuthors()
 	if err != nil {
-		respondError(c, http.StatusInternalServerError, "failed to count authors")
+		respondInternalError(c, err, "failed to count authors")
 		return
 	}
 

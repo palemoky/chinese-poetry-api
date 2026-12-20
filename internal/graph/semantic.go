@@ -3,7 +3,6 @@ package graph
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"go.uber.org/zap"
 
@@ -16,28 +15,28 @@ import (
 // schema.resolvers.go 时不会改动这里的 import 与逻辑。
 func (r *Resolver) semanticSearch(ctx context.Context, query string, lang database.Lang, limit *int) ([]*database.Poem, error) {
 	if r.Searcher == nil {
-		return nil, errors.New("semantic search is not enabled on this server")
+		return nil, publicErrorf("semantic search is not enabled on this server")
 	}
 	if query == "" {
-		return nil, errors.New("query must not be empty")
+		return nil, publicErrorf("query must not be empty")
 	}
 	n := defaultSemanticLimit
 	if limit != nil {
 		n = *limit
 	}
 	if n < 1 || n > semantic.MaxLimit {
-		return nil, fmt.Errorf("limit must be between 1 and %d", semantic.MaxLimit)
+		return nil, publicErrorf("limit must be between 1 and %d", semantic.MaxLimit)
 	}
 
 	repo := r.repo(ctx, lang)
 	ids, err := r.Searcher.Search(ctx, repo, query, n)
 	switch {
 	case errors.Is(err, semantic.ErrQueryTooLong):
-		return nil, err
+		return nil, asPublicError(err)
 	case errors.Is(err, semantic.ErrEmbedding):
 		// 内部细节只记日志，调用方只需知道该稍后再试或改用 searchPoems
 		logger.Warn("Semantic search embedding failed", zap.Error(err))
-		return nil, errors.New("embedding service unavailable")
+		return nil, publicErrorf("embedding service unavailable")
 	case err != nil:
 		return nil, err
 	}

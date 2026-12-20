@@ -62,13 +62,13 @@ func SemanticSearchHandler(repo *database.Repository, searcher *semantic.Searche
 			respondError(c, http.StatusBadGateway, "embedding service unavailable")
 			return
 		case err != nil:
-			respondError(c, http.StatusInternalServerError, "search failed")
+			respondInternalError(c, err, "search failed")
 			return
 		}
 
 		poems, err := repo.PoemsByIDs(ids)
 		if err != nil {
-			respondError(c, http.StatusInternalServerError, "search failed")
+			respondInternalError(c, err, "search failed")
 			return
 		}
 		data := make([]map[string]any, len(poems))

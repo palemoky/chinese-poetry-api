@@ -32,6 +32,8 @@ func NewServer(resolver *Resolver, opts ServerOptions) *handler.Server {
 	setComplexity(&cfg.Complexity)
 
 	srv := handler.New(generated.NewExecutableSchema(cfg))
+	srv.SetErrorPresenter(presentError)
+	srv.SetRecoverFunc(recoverPanic)
 
 	srv.AddTransport(transport.Options{})
 	srv.AddTransport(transport.POST{})

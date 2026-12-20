@@ -14,11 +14,13 @@ func HealthHandler(db *database.DB) gin.HandlerFunc {
 		// 检查数据库连接是否可用
 		sqlDB, err := db.DB.DB()
 		if err != nil {
+			_ = c.Error(err)
 			respondUnhealthy(c, "failed to get database connection")
 			return
 		}
 
-		if err := sqlDB.Ping(); err != nil {
+		if err := sqlDB.PingContext(c.Request.Context()); err != nil {
+			_ = c.Error(err)
 			respondUnhealthy(c, "database connection failed")
 			return
 		}
@@ -49,7 +51,7 @@ func StatsHandler(repo *database.Repository) gin.HandlerFunc {
 
 		stats, err := repo.WithContext(c.Request.Context()).GetStatistics()
 		if err != nil {
-			respondError(c, http.StatusInternalServerError, "failed to get statistics")
+			respondInternalError(c, err, "failed to get statistics")
 			return
 		}
 

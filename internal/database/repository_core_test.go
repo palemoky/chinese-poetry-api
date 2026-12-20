@@ -32,7 +32,7 @@ func TestInsertPoem(t *testing.T) {
 	assert.Equal(t, 1, count)
 }
 
-func TestGetPoemByID(t *testing.T) {
+func TestPoemsByIDsLoadsRelations(t *testing.T) {
 	db := setupTestDB(t)
 	repo := NewRepository(db)
 
@@ -49,19 +49,19 @@ func TestGetPoemByID(t *testing.T) {
 	}
 	_ = repo.InsertPoem(poem)
 
-	t.Run("get existing poem", func(t *testing.T) {
-		result, err := repo.GetPoemByID("2")
+	t.Run("existing poem comes with its relations", func(t *testing.T) {
+		result, err := repo.PoemsByIDs([]int64{2})
 		require.NoError(t, err)
-		assert.NotNil(t, result)
-		assert.Equal(t, "静夜思", result.Title)
-		assert.NotNil(t, result.Author)
-		assert.NotNil(t, result.Dynasty)
+		require.Len(t, result, 1)
+		assert.Equal(t, "静夜思", result[0].Title)
+		assert.NotNil(t, result[0].Author)
+		assert.NotNil(t, result[0].Dynasty)
 	})
 
-	t.Run("get non-existent poem", func(t *testing.T) {
-		result, err := repo.GetPoemByID("999")
-		assert.Error(t, err)
-		assert.Nil(t, result)
+	t.Run("missing ids are skipped", func(t *testing.T) {
+		result, err := repo.PoemsByIDs([]int64{999, 2})
+		require.NoError(t, err)
+		assert.Len(t, result, 1)
 	})
 }
 

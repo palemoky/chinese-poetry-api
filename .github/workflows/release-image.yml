@@ -54,9 +54,13 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.DOCKER_IMAGE }}
+          # latest 只跟随正式版 tag。手动触发时没有 tag，镜像以分支名（如 main）发布：
+          # 那次构建只有 amd64，若也打成 latest，会把多架构的 latest 换成一份
+          # 未发版、且 arm64 拉不到的镜像。
           tags: |
             type=semver,pattern={{version}}
-            type=raw,value=latest,enable=${{ !contains(github.ref, 'alpha') && !contains(github.ref, 'beta') && !contains(github.ref, 'rc') }}
+            type=ref,event=branch
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') && !contains(github.ref, 'alpha') && !contains(github.ref, 'beta') && !contains(github.ref, 'rc') }}
 
       - name: Determine build platforms
         id: platforms
@@ -95,7 +99,9 @@ jobs:
           echo "Platforms: ${{ steps.platforms.outputs.platforms }}"
 
       - name: Update Docker Hub description
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        # 与 latest 同步：正式版发布时更新。原先的条件是 refs/heads/main，而本工作流
+        # 由 tag 触发，发版时这一步从不执行。
+        if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref, 'alpha') && !contains(github.ref, 'beta') && !contains(github.ref, 'rc')
         uses: peter-evans/dockerhub-description@v5
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
