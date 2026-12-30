@@ -2,6 +2,33 @@
 
 本项目所有值得关注的变更都记录在此文件中，由 [git-cliff](https://git-cliff.org) 根据提交记录生成并人工整理。
 
+## [0.9.0](https://github.com/palemoky/chinese-poetry-api/releases/tag/v0.9.0) - 2026-12-30
+
+### ✨ 新功能
+
+- **api**: 新增 OpenAPI 3.0 文档 ([d0fcd7d](https://github.com/palemoky/chinese-poetry-api/commit/d0fcd7d04f9e8a2563f32fa38d0ffde36548a900))
+- **api**: OpenAPI 文档升级到 3.2 ([60f5f70](https://github.com/palemoky/chinese-poetry-api/commit/60f5f70ae9f697457bf72642dce74a0fa1b3bca6))
+- **api**: [**破坏性变更**] 统一 REST 响应格式 ([7a27df5](https://github.com/palemoky/chinese-poetry-api/commit/7a27df57853ec21a910a8a00f2a48e403e2de87c))
+- **docker**: 镜像下载与自身次版本对应的数据集（`0.9.3` 的镜像使用 `v0.9.0` 的数据），不再一律下载最新的 ([c54dc25](https://github.com/palemoky/chinese-poetry-api/commit/c54dc2531db3050f3cde7958115160c05a2a5d3e))
+
+### 🐛 问题修复
+
+- **loader**: 映射表之外的数据集按名称包含的朝代推断 ([0bb237d](https://github.com/palemoky/chinese-poetry-api/commit/0bb237d3d7aaab74c52ed7fd10cc0043cdf803c2))
+- **api**: 记录 REST 与 GraphQL 的内部错误，GraphQL 不再向调用方暴露细节 ([98de39d](https://github.com/palemoky/chinese-poetry-api/commit/98de39dcf3894ee4cc1f0f0b8a9c73fbf6dc0f3e))
+
+### ⚡ 性能优化
+
+- **database**: 缓存 GraphQL 逐行解析的朝代与体裁计数 ([1716f23](https://github.com/palemoky/chinese-poetry-api/commit/1716f23b066d41f1f68c09e9a8042a741f14796f))
+- **semantic**: 缓存查询的向量排序，并限制同时进行的全量扫描 ([656c6da](https://github.com/palemoky/chinese-poetry-api/commit/656c6da0ca39c1446eb727d8c7c39d31e35b5136))
+- **database**: 发布的数据库缩小四成多（下载包从 v0.8.0 的 426MB 降到约 236MB，解压后从 914MB 降到约 529MB）：全文索引不再自存正文，简繁两套表在文件里相邻存放 ([82fae60](https://github.com/palemoky/chinese-poetry-api/commit/82fae60222bc3c0be871076a57a13c04976ac24b))
+
+### ♻️ 重构
+
+- **classifier**: 删除无人调用的函数，补充繁体判定与乐府诗测试 ([9898578](https://github.com/palemoky/chinese-poetry-api/commit/9898578e36062b60579216772c62325e02cdc04a))
+- **database**: 删除无人调用的函数 ([9004927](https://github.com/palemoky/chinese-poetry-api/commit/9004927257d17ee1f3685a6f59aa29f823545a25))
+- **database**: 删除无人调用的 GetPoemByID，合并列表与随机取诗的过滤和计数 ([713dc57](https://github.com/palemoky/chinese-poetry-api/commit/713dc574cc6989b9872cc740c1496e845b774d92))
+
+
 ## [0.8.0](https://github.com/palemoky/chinese-poetry-api/releases/tag/v0.8.0) - 2026-11-03
 
 ### ✨ 新功能
