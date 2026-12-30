@@ -133,6 +133,11 @@ func PoemsFtsTable(lang Lang) string {
 	return "poems_fts_zh_hans"
 }
 
+// poemsFtsSourceView 返回 FTS 表读回原文所用的视图名，见 migrateFtsForLang。
+func poemsFtsSourceView(lang Lang) string {
+	return "poems_fts_source_" + langSuffix(lang)
+}
+
 // 包内使用的小写版本
 func poemsTable(lang Lang) string       { return PoemsTable(lang) }
 func authorsTable(lang Lang) string     { return AuthorsTable(lang) }

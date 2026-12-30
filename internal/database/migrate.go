@@ -164,6 +164,12 @@ func (db *DB) importFinalized() bool {
 // 去重本来就在写库前完成，二者在发布库里只占空间（两套表合计约 100MB）。
 // 删掉以后库里不能再导入数据，因此同时写入标记，让之后的 Migrate 不再重建它们。
 // 另外合并 FTS 索引的分段：逐批写入会留下许多小分段，合并后更小，查询也少查几段。
+//
+// 诗词表的 created_at 清成 NULL：它记的是导入那一刻的时间，精确到纳秒，没有接口返回它，
+// 却占诗词表一成多的空间，而且几乎压不动（发布包因此大约 20MB）。
+// 列本身留着，空列不占地方：旧镜像启动时会自动下载最新的库，v0.6.1 及更早的代码里
+// 还有按 created_at 排序的查询（虽然没有接口调用它），直接读库的人也可能引用这一列。
+// 用删列再加列而不是 UPDATE：与上面删 content_hash 一样，ALTER 不经过 poems 表上的触发器。
 func (db *DB) FinalizeImport() error {
 	for _, lang := range []Lang{LangHans, LangHant} {
 		poemTable := PoemsTable(lang)
@@ -172,6 +178,8 @@ func (db *DB) FinalizeImport() error {
 			fmt.Sprintf("DROP INDEX IF EXISTS idx_%s_unique_author", poemTable),
 			fmt.Sprintf("DROP INDEX IF EXISTS idx_%s_unique", poemTable),
 			fmt.Sprintf("ALTER TABLE %s DROP COLUMN content_hash", poemTable),
+			fmt.Sprintf("ALTER TABLE %s DROP COLUMN created_at", poemTable),
+			fmt.Sprintf("ALTER TABLE %s ADD COLUMN created_at DATETIME", poemTable),
 			fmt.Sprintf("INSERT INTO %s(%s) VALUES('optimize')", ftsTable, ftsTable),
 		} {
 			if err := db.Exec(stmt).Error; err != nil {
@@ -196,17 +204,28 @@ func (db *DB) Migrate() error {
 		return fmt.Errorf("failed to create metadata table: %w", err)
 	}
 
-	// 简繁两套表分别建表
-	for _, lang := range []Lang{LangHans, LangHant} {
-		if err := db.migrateTablesForLang(lang); err != nil {
-			return fmt.Errorf("failed to migrate tables for %s: %w", lang, err)
-		}
+	langs := []Lang{LangHans, LangHant}
 
-		// 写入该语言变体的初始数据
+	// 分步建表，每一步把简繁两套都建完再进入下一步，而不是一个语言变体从头建到尾。
+	//
+	// 这决定了各表在发布库文件里的先后：VACUUM 按建表顺序逐张表写出。两个变体的内容
+	// 大半相同（多数字简繁同形，诗的 ID 也一一对应），但发布时 zstd 的长距离匹配只看得到
+	// 128MB 以内的重复（--long=27）。逐个变体建表时，两张诗词表之间隔着一百多 MB 的 FTS 索引，
+	// 互相够不着；按步骤建表后两张诗词表相邻、两份倒排索引相邻，能互相去重。
+	// 37 万首的语料上发布包因此从 305MB 降到 258MB。
+	for _, step := range db.migrationSteps() {
+		for _, lang := range langs {
+			if err := step(lang); err != nil {
+				return fmt.Errorf("failed to migrate tables for %s: %w", lang, err)
+			}
+		}
+	}
+
+	// 写入各语言变体的初始数据
+	for _, lang := range langs {
 		if err := db.insertInitialDataForLang(lang); err != nil {
 			return fmt.Errorf("failed to insert initial data for %s: %w", lang, err)
 		}
-
 	}
 
 	// 更新 schema 版本号
@@ -222,8 +241,25 @@ func (db *DB) Migrate() error {
 	return nil
 }
 
+// migrationSteps 返回为一个语言变体建表的各个步骤，后一步依赖前一步：
+// FTS 索引建在诗词表上，倒排索引又从 FTS 表构建。
+func (db *DB) migrationSteps() []func(Lang) error {
+	return []func(Lang) error{db.migrateBaseTablesForLang, db.migrateFtsForLang, db.migrateCharIndex}
+}
+
 // migrateTablesForLang 为指定语言变体创建全部表与索引。
 func (db *DB) migrateTablesForLang(lang Lang) error {
+	for _, step := range db.migrationSteps() {
+		if err := step(lang); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateBaseTablesForLang 为指定语言变体创建朝代、作者、体裁与诗词表，
+// 以及它们的索引、物化的作品数与诗词总数。
+func (db *DB) migrateBaseTablesForLang(lang Lang) error {
 	dynastyTable := dynastiesTable(lang)
 	authorTable := authorsTable(lang)
 	poetryTypeTable := poetryTypesTable(lang)
@@ -343,21 +379,12 @@ func (db *DB) migrateTablesForLang(lang Lang) error {
 		db.Exec(fmt.Sprintf("CREATE UNIQUE INDEX IF NOT EXISTS idx_%s_unique_author ON %s(title, content_hash, author_id)", poemTable, poemTable))
 	}
 
-	if err := db.migrateFtsForLang(lang); err != nil {
-		return err
-	}
-
 	// 以下两项都依赖 poems 表，必须放在建表之后
 	if err := db.migrateAuthorPoemCountTriggers(lang); err != nil {
 		return err
 	}
 
-	if err := db.migratePoemCounter(lang); err != nil {
-		return err
-	}
-
-	// 倒排索引从 FTS 表构建，必须放在 FTS 之后
-	return db.migrateCharIndex(lang)
+	return db.migratePoemCounter(lang)
 }
 
 // countersTable 保存物化的行数计数器，每行一个计数。
@@ -513,15 +540,25 @@ func (db *DB) RefreshAuthorPoemCounts(lang Lang) error {
 	return nil
 }
 
+// contentTextExpr 是从 %s.content 这个 JSON 数组中取出各段落拼接而成的纯文本，
+// 即 FTS 表的 content_text 列。索引（以及针对它的 LIKE 查询）匹配的因此是可读正文，
+// 而非 JSON 里的引号与逗号。建索引、读回原文与发布检查必须用同一个表达式。
+const contentTextExpr = `(SELECT COALESCE(group_concat(value, ''), '') FROM json_each(%s.content))`
+
 // migrateFtsForLang 创建支撑全文检索的 FTS5 虚拟表及其同步触发器，
 // 若表是本次新建的，还会做一次数据回填。
 //
-// 这里用的是自包含（而非 external-content）的 FTS5 索引：content_text 是派生值，
-// 由以 JSON 数组形式存放的 poems.content 拍平而来，并非 poems 表上真实存在的列，
-// 而 FTS5 的 external-content 模式要求能从关联表的同名列读回取值。
-// 复制一份被索引的文本会多占些磁盘空间，但换来索引实现的简单与正确。
-// 下面的触发器负责在 poems 表每次 INSERT/UPDATE/DELETE（含 loader 使用的
-// ON CONFLICT upsert）时同步索引。
+// 索引是 external-content 的：FTS 表只存 trigram 索引，不另存一份被索引的文本，
+// 需要原文时（LIKE 对候选行的复核、不足三个字时的整表扫描）经视图从 poems 表读回。
+// content_text 不是 poems 表上的列，而是由 JSON 数组形式的 poems.content 拼接出来的，
+// 所以内容表指向一个算出它的视图，而不是 poems 表本身。
+// 自己存一份文本的话，37 万首的语料上每个语言变体要多占约 80MB。
+//
+// 代价是索引与原文的一致性完全靠下面的触发器维护：external-content 表删除、更新时
+// 必须把当初索引的原文原样交还给 FTS5，它才知道该去掉哪些词条。
+//
+// 早于这一改动的库里是自己存文本的表，CREATE ... IF NOT EXISTS 不会动它；
+// 两种表查询方式相同，只有触发器的写法不同，按表的实际形态选用。
 //
 // 分词器选用 trigram 而非默认的 unicode61：中文没有空格作词边界，
 // 标准分词器无法有效切分。trigram 索引让 `col LIKE '%...%'` 这类任意子串查询
@@ -530,6 +567,7 @@ func (db *DB) RefreshAuthorPoemCounts(lang Lang) error {
 func (db *DB) migrateFtsForLang(lang Lang) error {
 	poemTable := poemsTable(lang)
 	ftsTable := poemsFtsTable(lang)
+	sourceView := poemsFtsSourceView(lang)
 
 	// 判断该表是首次创建（需要一次性回填），还是已经存在（已由触发器增量同步，每次 Migrate 都重建纯属浪费）
 	var existingCount int64
@@ -539,54 +577,27 @@ func (db *DB) migrateFtsForLang(lang Lang) error {
 		return fmt.Errorf("failed to check for existing %s: %w", ftsTable, err)
 	}
 
-	ftsSQL := fmt.Sprintf(`CREATE VIRTUAL TABLE IF NOT EXISTS %s USING fts5(
-		title,
-		content_text,
-		tokenize='trigram'
-	)`, ftsTable)
-	if err := db.Exec(ftsSQL).Error; err != nil {
-		return fmt.Errorf(
-			"failed to create %s (requires SQLite built with FTS5 support, e.g. the sqlite_fts5 build tag): %w",
-			ftsTable, err,
-		)
+	if existingCount == 0 {
+		if err := db.createFts(poemTable, ftsTable, sourceView); err != nil {
+			return err
+		}
 	}
 
-	// content_text 是从 poems.content 这个 JSON 数组中取出各段落拼接而成的纯文本，
-	// 这样索引（以及针对它的 LIKE 查询）匹配的是可读正文，而非 JSON 里的原始标点。
-	const contentTextExpr = `(SELECT COALESCE(group_concat(value, ''), '') FROM json_each(%s.content))`
-
-	insertTrigger := fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS %[2]s_fts_ai AFTER INSERT ON %[2]s BEGIN
-		INSERT INTO %[1]s(rowid, title, content_text)
-		VALUES (new.id, new.title, `+fmt.Sprintf(contentTextExpr, "new")+`);
-	END`, ftsTable, poemTable)
-	if err := db.Exec(insertTrigger).Error; err != nil {
-		return fmt.Errorf("failed to create insert trigger for %s: %w", ftsTable, err)
+	external, err := db.ftsIsExternalContent(ftsTable)
+	if err != nil {
+		return err
 	}
-
-	// 注意：FTS5 中 "INSERT INTO fts(fts, rowid, ...) VALUES ('delete', ...)" 这种
-	// 特殊删除语法只适用于 external-content 表；本表是自包含的（见上文说明），
-	// 因此直接按 rowid 执行普通 DELETE 即可。
-	deleteTrigger := fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS %[2]s_fts_ad AFTER DELETE ON %[2]s BEGIN
-		DELETE FROM %[1]s WHERE rowid = old.id;
-	END`, ftsTable, poemTable)
-	if err := db.Exec(deleteTrigger).Error; err != nil {
-		return fmt.Errorf("failed to create delete trigger for %s: %w", ftsTable, err)
-	}
-
-	updateTrigger := fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS %[2]s_fts_au AFTER UPDATE ON %[2]s BEGIN
-		DELETE FROM %[1]s WHERE rowid = old.id;
-		INSERT INTO %[1]s(rowid, title, content_text)
-		VALUES (new.id, new.title, `+fmt.Sprintf(contentTextExpr, "new")+`);
-	END`, ftsTable, poemTable)
-	if err := db.Exec(updateTrigger).Error; err != nil {
-		return fmt.Errorf("failed to create update trigger for %s: %w", ftsTable, err)
+	for _, trigger := range ftsSyncTriggers(poemTable, ftsTable, external) {
+		if err := db.Exec(trigger).Error; err != nil {
+			return fmt.Errorf("failed to create sync trigger for %s: %w", ftsTable, err)
+		}
 	}
 
 	// 仅在首次创建时回填：已有数据早于触发器存在，需要补进索引；
 	// 而此前已存在的表本身就是最新的，没必要在每次迁移时都做一遍全量重建。
 	//
-	// FTS5 内置的 'rebuild' 命令要求 fts5 表的列名与内容表的真实列一一对应，
-	// 而 content_text 是派生表达式而非存储列，因此这里用触发器里相同的表达式手动回填。
+	// 不用 FTS5 内置的 'rebuild'：它读内容表的那条语句不允许访问虚拟表，
+	// 而视图里的 json_each 正是虚拟表，会报 "no such table: main.json_each"。
 	if existingCount == 0 {
 		backfillSQL := fmt.Sprintf(`INSERT INTO %[1]s(rowid, title, content_text)
 			SELECT id, title, `+fmt.Sprintf(contentTextExpr, poemTable)+`
@@ -597,6 +608,91 @@ func (db *DB) migrateFtsForLang(lang Lang) error {
 	}
 
 	return nil
+}
+
+// createFts 新建 external-content 的 FTS 表，以及它读回原文所用的视图。
+func (db *DB) createFts(poemTable, ftsTable, sourceView string) error {
+	// 表不在而同步触发器还在时（表被单独删掉过），留下的可能是为自己存文本的表写的触发器，
+	// 用在新表上会弄坏索引，先清掉，随后按新表的形态重建
+	for _, suffix := range []string{"ai", "ad", "au"} {
+		if err := db.Exec(fmt.Sprintf("DROP TRIGGER IF EXISTS %s_fts_%s", poemTable, suffix)).Error; err != nil {
+			return fmt.Errorf("failed to drop stale sync trigger for %s: %w", ftsTable, err)
+		}
+	}
+
+	viewSQL := fmt.Sprintf(`CREATE VIEW IF NOT EXISTS %[1]s AS
+		SELECT id, title, `+fmt.Sprintf(contentTextExpr, poemTable)+` AS content_text
+		FROM %[2]s`, sourceView, poemTable)
+	if err := db.Exec(viewSQL).Error; err != nil {
+		return fmt.Errorf("failed to create %s: %w", sourceView, err)
+	}
+
+	// detail=none 不记录每个 trigram 出现在哪一列、哪个位置，只记录出现在哪些行。
+	// 位置信息只有 MATCH 短语查询用得上，而这里只用 LIKE/GLOB：FTS5 先用 trigram 筛出候选行，
+	// 再由 SQLite 对列值本身做一次 LIKE，结果与 detail=full 完全相同，
+	// 只是候选行可能略多（三个字分散在标题和正文里的行也算候选）。
+	// 37 万首的语料上，索引从每个语言变体约 209MB 降到 122MB，查询耗时没有可见变化。
+	// columnsize=0 省掉记录每列 token 数的 docsize 表，它只服务于 bm25 排序，这里同样用不上。
+	ftsSQL := fmt.Sprintf(`CREATE VIRTUAL TABLE %s USING fts5(
+		title,
+		content_text,
+		tokenize='trigram',
+		detail=none,
+		columnsize=0,
+		content=%s,
+		content_rowid='id'
+	)`, ftsTable, sourceView)
+	if err := db.Exec(ftsSQL).Error; err != nil {
+		return fmt.Errorf(
+			"failed to create %s (requires SQLite built with FTS5 support, e.g. the sqlite_fts5 build tag): %w",
+			ftsTable, err,
+		)
+	}
+	return nil
+}
+
+// ftsIsExternalContent 判断 FTS 表是 external-content 的，还是早先那种自己存文本的。
+func (db *DB) ftsIsExternalContent(ftsTable string) (bool, error) {
+	var n int64
+	err := db.Raw(
+		`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ? AND sql LIKE '%content=%'`, ftsTable,
+	).Scan(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("failed to inspect %s: %w", ftsTable, err)
+	}
+	return n > 0, nil
+}
+
+// ftsSyncTriggers 返回让 FTS 索引跟随 poems 表每次 INSERT/UPDATE/DELETE
+// （含 loader 使用的 ON CONFLICT upsert）变化的触发器。
+func ftsSyncTriggers(poemTable, ftsTable string, external bool) []string {
+	insert := fmt.Sprintf(`INSERT INTO %s(rowid, title, content_text)
+			VALUES (new.id, new.title, `+fmt.Sprintf(contentTextExpr, "new")+`);`, ftsTable)
+
+	// 自己存文本的表按 rowid 普通 DELETE 即可，FTS5 自己读得到要去掉的原文，
+	// 更新也不必区分改了哪一列
+	remove := fmt.Sprintf(`DELETE FROM %s WHERE rowid = old.id;`, ftsTable)
+	updateOf := ""
+	if external {
+		// external-content 表没有原文可读（此时 poems 里的行已经是改后的样子），
+		// 要用 'delete' 命令把旧值原样传回去。与索引无关的列变化不必经这一趟
+		remove = fmt.Sprintf(`INSERT INTO %[1]s(%[1]s, rowid, title, content_text)
+			VALUES ('delete', old.id, old.title, `+fmt.Sprintf(contentTextExpr, "old")+`);`, ftsTable)
+		updateOf = " OF id, title, content"
+	}
+
+	return []string{
+		fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS %s_fts_ai AFTER INSERT ON %s BEGIN
+			%s
+		END`, poemTable, poemTable, insert),
+		fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS %s_fts_ad AFTER DELETE ON %s BEGIN
+			%s
+		END`, poemTable, poemTable, remove),
+		fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS %s_fts_au AFTER UPDATE%s ON %s BEGIN
+			%s
+			%s
+		END`, poemTable, updateOf, poemTable, remove, insert),
+	}
 }
 
 // insertInitialDataForLang 为指定语言变体写入朝代、体裁等初始数据。
