@@ -38,6 +38,8 @@ docker run -d -p 1279:1279 palemoky/chinese-poetry-api:latest
 
 完整配置参见 [docker-compose.yml](docker-compose.yml)。
 
+容器启动时会自动下载数据库。数据集只随次版本（`x.y.0`）发布，镜像下载的是与自己同一次版本的那一份，例如 `0.9.3` 的镜像使用 `v0.9.0` 发布的数据；把镜像升级到新的次版本后，下次启动时会换成新的数据。下载地址可以用环境变量 `DATA_RELEASE_URL` 换成自己的镜像站，它指向存放 `checksums.txt` 与数据文件的目录。
+
 ### 使用 Makefile
 
 ```bash

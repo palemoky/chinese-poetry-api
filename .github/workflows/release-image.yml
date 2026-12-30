@@ -83,6 +83,10 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # 镜像据此下载同一次版本号的数据集，见 scripts/startup.sh。
+          # 打 tag 时是不带 v 的版本号（0.9.1），手动触发时是分支名，后者下载最新的数据
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max,compression=zstd
           provenance: true

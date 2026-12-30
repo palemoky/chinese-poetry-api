@@ -54,6 +54,12 @@ COPY --link --from=builder --chmod=755 /build/server .
 COPY --link --chmod=644 config.yaml .
 COPY --link --chmod=755 scripts/startup.sh .
 
+# Release version of this image (e.g. 0.9.1), passed in by the release workflow.
+# startup.sh downloads the data published with the same minor version.
+# Declared this late so a new version does not invalidate the layers above.
+ARG VERSION=dev
+ENV APP_VERSION=${VERSION}
+
 # Environment variables
 ENV PORT=1279 \
     GIN_MODE=release \
