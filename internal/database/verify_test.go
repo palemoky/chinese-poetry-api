@@ -88,6 +88,16 @@ func TestVerifyReleaseCatchesProblems(t *testing.T) {
 		assert.False(t, report.Passed())
 	})
 
+	t.Run("empty full-text index", func(t *testing.T) {
+		// 行都在，索引是空的：只比行数查不出来
+		db := buildBothVariants(t)
+		fts := PoemsFtsTable(LangHant)
+		require.NoError(t, db.Exec("INSERT INTO "+fts+"("+fts+") VALUES ('delete-all')").Error)
+		report, err := db.VerifyRelease(1, 1)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"zh-Hant full-text index"}, failedChecks(report))
+	})
+
 	t.Run("unfinished import", func(t *testing.T) {
 		db := setupFullTestDB(t)
 		report, err := db.VerifyRelease(0, 0)

@@ -51,7 +51,16 @@ func TestFinalizeImport(t *testing.T) {
 		table := PoemsTable(lang)
 		assert.NotContains(t, indexNames(t, db, table), "idx_"+table+"_unique_author", lang)
 		assert.NotContains(t, columnNames(t, db, table), "content_hash", lang)
+
+		// created_at 清空但列还在：旧镜像按它排序
+		assert.Contains(t, columnNames(t, db, table), "created_at", lang)
+		var stamped int64
+		require.NoError(t, db.Raw("SELECT COUNT(*) FROM "+table+" WHERE created_at IS NOT NULL").Scan(&stamped).Error)
+		assert.Zero(t, stamped, lang)
 	}
+	var ordered []int64
+	require.NoError(t, db.Table(PoemsTable(LangHans)).Order("created_at DESC").Pluck("id", &ordered).Error)
+	assert.Equal(t, []int64{1}, ordered)
 	require.NoError(t, db.Close())
 
 	served, err := OpenForServing(path, 2, 1)

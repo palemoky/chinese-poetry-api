@@ -2,6 +2,7 @@ package database
 
 import (
 	"fmt"
+	"slices"
 )
 
 // Check 是一项发布前检查的结果。
@@ -120,16 +121,13 @@ func (db *DB) VerifyRelease(minPoems, minAnthology int64) (*VerifyReport, error)
 		add(fmt.Sprintf("%s relations present", lang), dangling == 0,
 			"%d poems with a missing or dangling author, dynasty or type", dangling)
 
-		// FTS 与诗词表行数一致
-		ftsCount, err := count("SELECT COUNT(*) FROM " + PoemsFtsTable(lang))
+		// 抽样的诗词都能经 FTS 索引搜到
+		found, sampled, err := db.probeFts(lang)
 		if err != nil {
 			return nil, err
 		}
-		poemCount, err := count("SELECT COUNT(*) FROM " + poems)
-		if err != nil {
-			return nil, err
-		}
-		add(fmt.Sprintf("%s full-text index", lang), ftsCount == poemCount, "%d indexed of %d poems", ftsCount, poemCount)
+		add(fmt.Sprintf("%s full-text index", lang), found == sampled,
+			"%d of %d sampled poems found through the index", found, sampled)
 
 		// 物化的作品数与实际一致，且没有无作品的作者
 		badCounts, err := count(fmt.Sprintf(`SELECT COUNT(*) FROM %[1]s a
@@ -156,4 +154,52 @@ func (db *DB) VerifyRelease(minPoems, minAnthology int64) (*VerifyReport, error)
 	}
 
 	return report, nil
+}
+
+// ftsProbeSamples 是 probeFts 大致抽查的诗词数。
+const ftsProbeSamples = 5000
+
+// probeFts 抽查 FTS 索引：每隔若干首取一首诗，用它正文中间的三个字去搜，看能不能搜回它自己。
+// 返回搜到的与抽查的首数，正文不足三个字的不算在内。
+//
+// external-content 的 FTS 表不存原文，SELECT COUNT(*) 数的其实是 poems 表的行数，
+// 索引是空的也照样相等，所以只能真的走一遍索引。三个字正好是一个 trigram，
+// 索引里没有这首诗的词条就搜不到它；LIKE 还会对候选行复核原文，不会误报。
+func (db *DB) probeFts(lang Lang) (found, sampled int64, err error) {
+	poemTable, ftsTable := PoemsTable(lang), PoemsFtsTable(lang)
+
+	var total int64
+	if err := db.Raw("SELECT COUNT(*) FROM " + poemTable).Scan(&total).Error; err != nil {
+		return 0, 0, err
+	}
+	stride := total/ftsProbeSamples + 1
+
+	var poems []struct {
+		ID   int64
+		Text string
+	}
+	err = db.Raw(fmt.Sprintf("SELECT id, "+contentTextExpr+" AS text FROM %s WHERE id %% ? = 0", poemTable, poemTable), stride).
+		Scan(&poems).Error
+	if err != nil {
+		return 0, 0, err
+	}
+
+	for _, poem := range poems {
+		runes := []rune(poem.Text)
+		if len(runes) < 3 {
+			continue
+		}
+		sampled++
+
+		start := (len(runes) - 3) / 2
+		cond, arg := substringMatch("content_text", string(runes[start:start+3]))
+		var ids []int64
+		if err := db.Table(ftsTable).Where(cond, arg).Pluck("rowid", &ids).Error; err != nil {
+			return 0, 0, err
+		}
+		if slices.Contains(ids, poem.ID) {
+			found++
+		}
+	}
+	return found, sampled, nil
 }

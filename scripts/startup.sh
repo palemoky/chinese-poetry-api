@@ -6,8 +6,50 @@ DATA_DIR="data"
 DB_FILE="poetry.db"
 DB_PATH="${DATA_DIR}/${DB_FILE}"
 CHECKSUM_FILE="${DATA_DIR}/checksums.txt"
-# Override DATA_RELEASE_URL to download from a mirror
-GITHUB_RELEASE_URL="${DATA_RELEASE_URL:-https://github.com/palemoky/chinese-poetry-api/releases/latest/download}"
+RELEASES_URL="https://github.com/palemoky/chinese-poetry-api/releases"
+
+# Print the minor version (X.Y) of release version $1, or nothing if $1 is not
+# a release version (a branch build such as "main", or unset).
+minor_version() {
+    printf '%s\n' "${1#v}" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\)\.[0-9][0-9]*\([-+].*\)\{0,1\}$/\1/p'
+}
+
+# Decide which release to download the data from and set GITHUB_RELEASE_URL.
+#
+# Data is only published with x.y.0 releases, so an image uses the data of its
+# own minor version (image 0.9.3 -> release v0.9.0) rather than the latest one:
+# a later release may lay the database out in a way this image has never been
+# tested with. APP_VERSION is set when the image is built.
+#
+# The latest release is used instead when the image has no release version, and
+# when its own release has no data: the image of an x.y.0 release is published
+# several minutes before its data, and pre-releases publish none. The next
+# start moves on to the matching data once it is there.
+#
+# Override DATA_RELEASE_URL to download from a mirror.
+resolve_release_url() {
+    if [ -n "${DATA_RELEASE_URL}" ]; then
+        GITHUB_RELEASE_URL="${DATA_RELEASE_URL}"
+        return
+    fi
+
+    GITHUB_RELEASE_URL="${RELEASES_URL}/latest/download"
+    minor=$(minor_version "${APP_VERSION}")
+    if [ -z "$minor" ]; then
+        return
+    fi
+
+    pinned="${RELEASES_URL}/download/v${minor}.0"
+    # Only a definite 404 means "no data in that release". On a network error
+    # stay with the pinned release, so an offline start can never replace the
+    # database with one from a different release.
+    status=$(curl -sL -o /dev/null -w '%{http_code}' "${pinned}/checksums.txt" || true)
+    if [ "$status" = "404" ]; then
+        echo "No data published for v${minor}.0 yet, using the latest release"
+        return
+    fi
+    GITHUB_RELEASE_URL="${pinned}"
+}
 
 # Drop root privileges. In the Docker image the container starts as root so the
 # data volume can be handed over to the unprivileged user first: volumes created
@@ -24,6 +66,9 @@ echo "=== Chinese Poetry API Startup ==="
 
 # Create data directory if it doesn't exist
 mkdir -p "${DATA_DIR}"
+
+resolve_release_url
+echo "Data source: ${GITHUB_RELEASE_URL}"
 
 # Print the checksum recorded for file $1 in checksums file $2 (empty if absent).
 checksum_of() {
