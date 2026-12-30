@@ -87,8 +87,9 @@ jobs:
           # 打 tag 时是不带 v 的版本号（0.9.1），手动触发时是分支名，后者下载最新的数据
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max,compression=zstd
+          # 不用 type=gha 的层缓存：GitHub 的缓存按 ref 隔离，tag 上存的缓存别的 tag 读不到，
+          # 而正式发布全是 tag 触发的。v0.8.0 那次构建没有命中任何一层，
+          # 却花了 88 秒（整个构建步骤的三分之一强）导出下一次同样用不上的缓存。
           provenance: true
           sbom: true
 

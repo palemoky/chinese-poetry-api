@@ -97,18 +97,35 @@ jobs:
         if: steps.vectors.outcome == 'failure'
         run: echo "::warning::向量文件生成失败，本次只发布数据库，详见 Build vector file 步骤"
 
-      # zstd 比 gzip -9 小约 16%（509MB → 426MB），解压也快得多，新镜像优先下载它。
+      # zstd 比 gzip -9 小约 29%（361MB → 258MB），解压也快得多，新镜像优先下载它。
       # .gz 继续发布：旧镜像的启动脚本只认 poetry.db.gz，停发会让它们无法更新数据。
       # --long=27 的窗口是 128MB，解压时须带同样的参数（或更大的 --memory）。
+      #
+      # -B256MiB 指定多线程压缩时每一块的大小。zstd 分块压缩会损失压缩率，默认的分块下
+      # 发布包是 271MB，单线程是 257MB；256MiB 一块时是 258MB，耗时却只有单线程的六成。
+      # 解压不受影响，仍是 --long=27。
+      #
+      # 向量文件用 -1：int8 向量几乎没有重复的串可找，高级别白费时间还帮倒忙。
+      # 实测 -1 是 195.6MB、0.3 秒，-19 --long=27 是 198.3MB、78 秒，-3 到 -12 都在 203MB 以上。
+      # 用不用 --long 结果一样，镜像里带 --long=27 的解压命令照样能解。
+      #
+      # 数据库的两个文件同时压：它们各自用不满 4 个核（gzip 是单线程），
+      # 挨个压时这一步要 15 分钟，占整个流程的四分之三。
       - name: Compress databases
         run: |
-          zstd -19 --long=27 -T0 -q poetry.db -o poetry.db.zst
-          gzip -9 poetry.db
+          zstd -19 --long=27 -T0 -B256MiB -q poetry.db -o poetry.db.zst &
+          PIDS="$!"
+          gzip -9 -c poetry.db > poetry.db.gz &
+          PIDS="$PIDS $!"
           FILES="poetry.db.gz poetry.db.zst"
           if [ "${{ steps.vectors.outputs.built }}" = "true" ]; then
-            zstd -19 --long=27 -T0 -q poetry-vectors.db -o poetry-vectors.db.zst
+            zstd -1 -T0 -q poetry-vectors.db -o poetry-vectors.db.zst
             FILES="$FILES poetry-vectors.db.zst"
           fi
+          # 逐个 wait 才拿得到各自的退出码，任何一个失败都让这一步失败
+          for pid in $PIDS; do
+            wait "$pid"
+          done
           sha256sum $FILES > checksums.txt
           ls -l $FILES
 
