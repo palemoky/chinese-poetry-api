@@ -38,7 +38,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     && xx-verify --static server
 
 # Runtime stage
-FROM alpine:3.24
+FROM alpine:3.25
 
 # su-exec lets startup.sh drop root after fixing data-volume ownership
 RUN apk add --no-cache ca-certificates curl gzip su-exec zstd \
