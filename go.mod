@@ -5,8 +5,8 @@ go 1.27.5
 require (
 	github.com/99designs/gqlgen v0.17.98
 	github.com/getkin/kin-openapi v0.154.0
-	github.com/gin-contrib/gzip v1.2.10
-	github.com/gin-gonic/gin v1.12.0
+	github.com/gin-contrib/gzip v1.2.12
+	github.com/gin-gonic/gin v1.13.0
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/liuzl/gocc v0.0.0-20231231122217-0372e1059ca5
 	github.com/modelcontextprotocol/go-sdk v1.9.1
